@@ -1,31 +1,43 @@
 # Vendor List Update Checker
 
-A small Python project that compares two fictional screening-list files and decides
-whether today's vendor update is safe to release.
+A controlled, repeatable process for reviewing vendor screening-list updates before
+release. The checker compares a baseline list with the vendor's current file, identifies
+additions, removals and field-level changes, applies data-quality controls, and produces
+an auditable **HOLD / RELEASE** decision supported by an Excel evidence pack and a
+vendor query draft.
 
-## What it does
+The project is intended as a reference implementation for sanctions, PEP, and adverse
+media list maintenance, where release decisions must be explainable and reproducible.
 
-1. Loads `list_yesterday.csv` and `list_today.csv`.
-2. Compares records by `id`: added, removed, and changed.
-3. Runs quality checks and classifies issues as **CRITICAL** or **WARNING**.
-4. Produces a **HOLD** or **RELEASE** decision with written reasons.
-5. Writes an Excel report with `Summary`, `Changes`, and `Issues` sheets.
-6. Produces a vendor email draft when the decision is HOLD.
+## Workflow
 
-## Files
+1. Load `list_yesterday.csv` and `list_today.csv` as literal text, preserving identifiers
+   and country codes.
+2. Compare records by `id` and classify additions, removals, and changes.
+3. Exclude duplicated ids from the change comparison and report them separately.
+4. Apply CRITICAL and WARNING data-quality rules.
+5. Produce a HOLD or RELEASE decision with written reasons.
+6. Generate an Excel report containing `Summary`, `Changes`, and `Issues`.
+7. Generate a vendor email draft when the update is placed on hold.
+
+## Repository contents
 
 ```text
-checker.py              main logic: load, compare, check, decide, report, email
-explore.py              optional step-by-step inspection of the two CSV files
-list_yesterday.csv      baseline vendor list (fictional data)
-list_today.csv          today's vendor update (contains deliberate errors)
-vendor_list_report.xlsx generated Excel report
-vendor_email.txt        generated email draft (only when the decision is HOLD)
-requirements.txt        Python dependencies
-tests/test_checks.py    pytest tests for the checks and decision
+checker.py              Core workflow: load, compare, validate, decide, report, notify
+explore.py              Optional data-profiling utility for the two input files
+list_yesterday.csv      Baseline vendor list (fictional data)
+list_today.csv          Current vendor update (contains deliberate defects)
+vendor_list_report.xlsx Generated Excel evidence pack
+vendor_email.txt        Generated vendor query draft (HOLD only)
+requirements.txt        Runtime and test dependencies
+tests/test_checks.py    Automated tests for controls and decision boundaries
+.github/workflows/check.yml  CI workflow: tests, daily check, artifact upload
 ```
 
-## Setup
+Generated outputs are intentionally excluded from version control. They are recreated
+on each run and are handled as pipeline artifacts rather than source files.
+
+## Requirements and setup
 
 ```bash
 python3 -m venv .venv
@@ -33,77 +45,128 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Run
+## Usage
 
 ```bash
 python3 checker.py
 ```
 
-## Output
+The command prints the comparison, quality findings, release decision and reasons, then
+writes the report and, when applicable, the vendor email draft. A HOLD decision exits
+with status `1`; a RELEASE exits with status `0`.
 
-- `vendor_list_report.xlsx`
-  - **Summary**: row counts, change counts, removal rate, issue counts, decision, reasons
-  - **Changes**: added and removed records; one row per changed field
-  - **Issues**: every CRITICAL and WARNING issue with id, field, issue, and value
-- `vendor_email.txt`: a draft listing the affected ids and problems, generated only
-  when the decision is HOLD.
+Optional data profiling:
 
-## Rules
+```bash
+python3 explore.py
+```
 
-CRITICAL (any one produces HOLD):
+## Release controls
+
+### CRITICAL findings
+
+Any CRITICAL finding produces a HOLD:
 
 - missing name
 - duplicate id
 - `list_type` other than `SANCTIONS` or `PEP`
 - birth date in the future
 
-WARNING (does not block release):
+### WARNING findings
+
+Warnings are recorded but do not block release:
 
 - missing birth date
 - invalid country code
 - non-empty birth date that is not in `YYYY-MM-DD` format
 
-Release decision:
+### Decision rule
 
-- **HOLD** if there is any CRITICAL issue **or** more than 2% of yesterday's records
+- **HOLD** if any CRITICAL finding exists **or** more than 2% of yesterday's records
   were removed.
-- **RELEASE** only when there are no CRITICAL issues **and** removals are 2% or less.
+- **RELEASE** only when no CRITICAL finding exists **and** removals are 2% or less.
 
-Duplicate ids are excluded from the added/removed/changed comparison. They are still
-reported as a CRITICAL issue, and today's release is consequently HOLD.
+The decision is always accompanied by explicit reasons. The 2% threshold is an internal
+release control, not a regulatory requirement.
+
+### Duplicate handling
+
+An id that occurs more than once is treated as an identity ambiguity. Duplicated ids are
+excluded from the added, removed, and changed comparison, reported as a CRITICAL finding,
+and raised with the vendor. This prevents a duplicate from creating false change counts.
+
+## Outputs
+
+### Excel evidence pack
+
+- **Summary** — record counts, change counts, removal rate, issue counts, decision, and
+  reasons.
+- **Changes** — added and removed records, plus one row per changed field with the old
+  and new values.
+- **Issues** — every CRITICAL and WARNING finding with record id, field, finding, and
+  offending value.
+
+### Vendor email draft
+
+Generated only when the decision is HOLD. It lists affected record ids, critical findings,
+warnings, and removals requiring confirmation. The draft is not sent automatically and
+must be transmitted through the bank's approved secure channel.
+
+## Automation
+
+The workflow in `.github/workflows/check.yml` runs:
+
+- on every push
+- once a day at 06:00 UTC
+- manually from the Actions tab using `workflow_dispatch`
+
+Each run installs dependencies, executes the test suite, runs the checker, and uploads
+`vendor_list_report.xlsx` as a downloadable artifact. The artifact upload uses
+`if: always()`, so the report is retained even when the checker fails. A HOLD decision
+returns exit status `1`, making the run fail visibly after the report has been written.
 
 ## Tests
 
 ```bash
-python3 -m pytest
+python3 -m pytest -q
 ```
 
-Expected result: all tests pass.
+The suite covers each critical and warning rule, the `NA` country-code case, duplicate
+exclusion, HOLD and RELEASE paths, the exact 2% decision boundary, and field-level change
+reporting.
 
-## Limitations
+## Design decisions
 
-- The data is fictional and is not checked against real sanctions, PEP, or adverse
+- **Identifiers are read as text.** This preserves leading zeros and prevents pandas from
+  converting ids into numbers.
+- **Unknown values are not inferred.** `keep_default_na=False` preserves literal values
+  such as `NA` (Namibia) instead of treating them as missing.
+- **Missingness is defined explicitly.** Only blank or whitespace-only cells count as
+  missing.
+- **Dates use a strict format.** Birth dates must be `YYYY-MM-DD`; ambiguous formats are
+  reported rather than guessed.
+- **Vendor data is not silently modified.** Whitespace is trimmed for comparison, but raw
+  values are retained in the report and case changes remain visible.
+- **Generated evidence is not committed.** Reports and vendor drafts are ignored and
+  produced as pipeline artifacts.
+
+## Limitations and assumptions
+
+- The dataset is fictional and is not validated against live sanctions, PEP, or adverse
   media sources.
-- The country list uses official ISO 3166-1 alpha-2 codes. User-assigned codes such
-  as `XK` (Kosovo) are flagged and would need a documented policy exception.
-- Birth dates must use `YYYY-MM-DD`. Other formats are reported as warnings rather
-  than parsed, to avoid guessing a date incorrectly.
-- Duplicate ids are deliberately excluded from the change comparison, so modifications
-  to those records do not appear in the `Changes` sheet. They appear in `Issues`.
-- The removal rate uses yesterday's row count as the denominator. If yesterday's file
-  itself contained duplicates, the rate could be understated; such duplicates are a
-  separate data-quality concern.
-- The 2% threshold is an internal policy rule for this exercise, not a regulatory
-  requirement.
-- The checker does not do fuzzy name matching, age plausibility checks, or screening
+- Country validation uses official ISO 3166-1 alpha-2 codes. User-assigned codes such as
+  `XK` (Kosovo) require a documented policy exception.
+- Birth dates outside `YYYY-MM-DD` are reported as warnings rather than parsed.
+- Duplicated ids are excluded from the change comparison, so modifications to those
+  records appear only in the Issues sheet.
+- The removal rate uses yesterday's row count as the denominator. Duplicates in the
+  baseline could understate the rate; they are a separate data-quality concern.
+- The checker does not perform fuzzy name matching, age plausibility checks, or screening
   against external lists.
-- There is no database, user authentication, or persistent audit log. The CSV and
-  Excel files are the record.
-- `vendor_email.txt` is a draft only. It is never sent automatically, contains personal
-  data, and must be sent through the bank's approved secure channel.
-- "Today" for the future-date check uses the local date. A CI runner may use UTC, so
-  the date can differ by a few hours from the bank's local date.
-- The checker assumes the expected columns are present. Missing or extra columns are
+- There is no database, authentication layer, or persistent audit log. The CSV inputs and
+  generated Excel report constitute the operational record.
+- The checker assumes the expected columns are present. Missing or additional columns are
   not yet validated explicitly.
-- Whitespace is trimmed for comparison, but letter case is not normalised. A case-only
-  change is reported as a change.
+- The future-date control uses the local date. A CI runner may use UTC, which can differ
+  from the bank's local date by a few hours.
+- The vendor email contains personal data and is a draft only.

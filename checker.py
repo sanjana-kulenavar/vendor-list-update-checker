@@ -1,5 +1,6 @@
 """Vendor List Update Checker - comparison stage."""
 
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -469,6 +470,12 @@ def main():
         print(email)
     else:
         print("\nNo vendor email needed: decision is RELEASE.")
+
+    if decision["decision"] == "HOLD":
+        print("\nExit status: 1 (HOLD)")
+        sys.exit(1)
+
+    print("\nExit status: 0 (RELEASE)")
 
 
 if __name__ == "__main__":
